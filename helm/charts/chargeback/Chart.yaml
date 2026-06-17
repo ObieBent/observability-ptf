@@ -1,0 +1,13 @@
+apiVersion: v2
+name: chargeback
+description: Chargeback pipeline for the observability platform — recording rules that produce monthly per-team active-series numbers, monthly export CronJob, statement archive, cost model. Phase 2 deliverable per PRD §14.
+type: application
+version: 0.1.0
+appVersion: "2026.06"
+keywords:
+  - chargeback
+  - billing
+  - observability
+maintainers:
+  - name: Observability SRE squad (pipeline)
+  - name: Finance — Observability cost owner

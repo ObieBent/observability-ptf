@@ -1,0 +1,30 @@
+{{- include "plane.requireIdentity" . -}}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: receive-server-cert
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "plane.labels" . | nindent 4 }}
+spec:
+  secretName: {{ .Values.receive.tls.secretName }}
+  duration: 2160h         # 90d — same cadence as edge (cert runbook §2)
+  renewBefore: 720h       # 30d
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    rotationPolicy: Always
+  # CN + SAN MUST match receive.tls.serverName — edge Prometheus pins this via
+  # remote_write.tls_config.server_name (edge values.yaml).
+  commonName: receive.{{ .Values.plane.id }}.{{ .Values.plane.domain }}
+  dnsNames:
+    - receive.{{ .Values.plane.id }}.{{ .Values.plane.domain }}
+    - thanos-receive-gold
+    - thanos-receive-silver
+    - thanos-receive-bronze
+  usages:
+    - digital signature
+    - key encipherment
+    - server auth
+  issuerRef:
+    name: vault-pki-issuer
+    kind: ClusterIssuer

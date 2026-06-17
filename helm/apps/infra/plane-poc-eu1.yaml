@@ -1,0 +1,58 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: plane-poc-eu1
+  namespace: flux-system
+spec:
+  interval: 5m
+  releaseName: thanos
+  targetNamespace: thanos
+  install:
+    createNamespace: true
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+    cleanupOnFail: true
+  chart:
+    spec:
+      chart: ./helm/charts/plane
+      sourceRef:
+        kind: GitRepository
+        name: observability
+        namespace: flux-system
+  # values: inline minimal — the rest comes from valuesFrom for cleaner PR review.
+  values:
+    plane:
+      id: poc-eu1
+      region: eu1
+      domain: thanos.internal
+    tiers:
+      gold:
+        enabled: true
+        bucketName: poc-eu1-gold
+        regulatedRetention: false
+      silver:
+        enabled: true
+        bucketName: poc-eu1-silver
+      bronze:
+        # Wired but disabled. Flipping `enabled: true` requires (Phase 2):
+        #   1. bucket `poc-eu1-bronze` provisioned on StorageGRID with IAM creds
+        #   2. SealedSecret `poc-eu1-bronze-objstore-config` committed
+        #   3. tier-default tenant overrides documented in receive-limits ConfigMap
+        #   4. cardinality runbook §12 collateral guardrails reviewed
+        enabled: false
+        bucketName: poc-eu1-bronze
+    objstore:
+      endpoint: storagegrid.eu1.internal
+      region: eu1
+    receive:
+      tls:
+        serverName: receive.poc-eu1.thanos.internal
+  # Active-shields registry (qfe runbook §5.3) points at the override values below.
+  # All in-incident shield changes land here, in git.
+  valuesFrom:
+    - kind: ConfigMap
+      name: plane-poc-eu1-tenant-overrides
+      optional: true

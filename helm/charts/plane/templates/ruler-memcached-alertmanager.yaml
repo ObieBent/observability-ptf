@@ -1,0 +1,200 @@
+{{- include "plane.requireIdentity" . -}}
+# Ruler + Memcached + Alertmanager combined here — all stateful tier members,
+# tightly coupled (Ruler -> Alertmanager, Querier -> Memcached).
+# Full per-component values in values.yaml; sizing in phase0-poc-sizing.md §3.6, §3.7, §3.8.
+
+# === Ruler (PRD §7.3 hybrid — cross-cluster rules live here) ===
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: thanos-ruler
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ruler
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  serviceName: thanos-ruler
+  replicas: {{ .Values.ruler.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: ruler
+  template:
+    metadata:
+      labels:
+        {{- include "plane.labels" . | nindent 8 }}
+        app.kubernetes.io/component: ruler
+        meta-scrape: "true"
+    spec:
+      priorityClassName: thanos-platform-critical
+      containers:
+        - name: ruler
+          image: {{ include "plane.image" . }}
+          args:
+            - rule
+            - --data-dir=/var/thanos/ruler
+            - --label=ruler_replica="$(POD_NAME)"
+            - --label=plane="{{ .Values.plane.id }}"
+            - --eval-interval={{ .Values.ruler.evalInterval }}
+            - --query=dnssrv+_http._tcp.thanos-querier.{{ .Release.Namespace }}.svc.cluster.local
+            - --alertmanagers.url=http://thanos-alertmanager.{{ .Release.Namespace }}.svc:9093
+            - --objstore.config-file=/etc/thanos/objstore/objstore.yaml   # uploads rule eval blocks
+            - --rule-file=/etc/thanos/rules/*.yaml
+            - --http-address=0.0.0.0:10902
+            - --grpc-address=0.0.0.0:10901
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          ports:
+            - { name: http, containerPort: 10902 }
+            - { name: grpc, containerPort: 10901 }
+          resources: {{- toYaml .Values.ruler.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data,     mountPath: /var/thanos/ruler }
+            - { name: rules,    mountPath: /etc/thanos/rules,    readOnly: true }
+            # Ruler uses the silver bucket for its own rule-eval blocks
+            - { name: objstore, mountPath: /etc/thanos/objstore, readOnly: true }
+      volumes:
+        # Projected volume aggregates the plane chart's own rules with the
+        # chargeback chart's recording rules (chargeback.md §4.1). The
+        # chargeback ConfigMap is optional so the plane Ruler boots cleanly
+        # before/without the chargeback chart deployed.
+        #
+        # Adding another rules-producing chart later requires extending the
+        # `sources` list here — documented coupling, not a Helm dependency.
+        - name: rules
+          projected:
+            sources:
+              - configMap:
+                  name: thanos-ruler-rules
+              - configMap:
+                  name: thanos-ruler-rules-chargeback
+                  optional: true
+        - name: objstore
+          secret: { secretName: "{{ (index .Values.tiers "silver").bucketName }}-objstore-config" }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: { requests: { storage: {{ .Values.ruler.storage.size }} } }
+
+# === Memcached cluster (sizing §3.7) ===
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: thanos-memcached
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: memcached
+spec:
+  serviceName: thanos-memcached
+  replicas: {{ .Values.memcached.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: memcached
+  template:
+    metadata:
+      labels:
+        {{- include "plane.labels" . | nindent 8 }}
+        app.kubernetes.io/component: memcached
+        meta-scrape: "true"
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: memcached
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: memcached
+          image: memcached:1.6-alpine@sha256:REPLACE_WITH_PINNED_DIGEST
+          args:
+            - -m
+            - "{{ .Values.memcached.maxMemoryMB }}"
+            - -I
+            - 16m                            # max object size
+            - -c
+            - "16384"                        # max connections
+          ports:
+            - { name: memcache, containerPort: 11211 }
+          resources: {{- toYaml .Values.memcached.resources | nindent 12 }}
+        - name: exporter
+          image: prom/memcached-exporter@sha256:REPLACE_WITH_PINNED_DIGEST
+          args: ["--memcached.address=localhost:11211"]
+          ports:
+            - { name: http-metrics, containerPort: 9150 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: thanos-memcached
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "plane.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  ports:
+    - { name: memcache,     port: 11211 }
+    - { name: http-metrics, port: 9150 }
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: memcached
+
+# === Alertmanager (sizing §3.8) ===
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: thanos-alertmanager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: alertmanager
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  serviceName: thanos-alertmanager
+  replicas: {{ .Values.alertmanager.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: alertmanager
+  template:
+    metadata:
+      labels:
+        {{- include "plane.labels" . | nindent 8 }}
+        app.kubernetes.io/component: alertmanager
+        meta-scrape: "true"
+    spec:
+      containers:
+        - name: alertmanager
+          image: quay.io/prometheus/alertmanager@sha256:REPLACE_WITH_PINNED_DIGEST
+          args:
+            - --config.file=/etc/alertmanager/config/alertmanager.yml
+            - --storage.path=/data
+            - --cluster.listen-address=0.0.0.0:9094
+            - --cluster.peer=$(POD_NAME).thanos-alertmanager:9094
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          ports:
+            - { name: http,    containerPort: 9093 }
+            - { name: cluster, containerPort: 9094 }
+          resources: {{- toYaml .Values.alertmanager.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/alertmanager/config, readOnly: true }
+            - { name: data,   mountPath: /data }
+      volumes:
+        - name: config
+          configMap: { name: thanos-alertmanager }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: { requests: { storage: {{ .Values.alertmanager.storage.size }} } }

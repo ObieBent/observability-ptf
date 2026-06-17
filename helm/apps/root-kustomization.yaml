@@ -1,0 +1,18 @@
+# Root Flux Kustomization — owns everything below apps/.
+# A single revert of this file uninstalls the whole stack.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: observability-root
+  namespace: flux-system
+spec:
+  interval: 5m
+  sourceRef:
+    kind: GitRepository
+    name: observability
+    namespace: flux-system
+  path: ./helm/apps
+  prune: true
+  wait: true
+  timeout: 10m
+  # The cluster baseline provides cluster-admin to flux-system; tighten in Phase 2.

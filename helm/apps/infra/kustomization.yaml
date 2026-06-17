@@ -1,0 +1,31 @@
+# Flux Kustomization for the infra tier. Owns meta + plane + global HelmReleases.
+# This Kustomization is applied IN EACH cluster that hosts platform components —
+# meta cluster runs only the meta-* HelmRelease, plane cluster runs the plane HelmRelease,
+# etc. Flux's label-selector cluster filter is the cleanest way (see Phase 1 work).
+#
+# For Phase 0, simpler: each cluster's flux-system points its sourceRef at this directory
+# but the HelmReleases below are wrapped in a `targetCluster` selector that limits which
+# cluster reconciles which release.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: observability-infra
+  namespace: flux-system
+spec:
+  interval: 5m
+  sourceRef:
+    kind: GitRepository
+    name: observability
+    namespace: flux-system
+  path: ./helm/apps/infra
+  prune: true
+  wait: true
+  timeout: 15m
+  dependsOn:
+    - name: observability-sources
+  # Health checks block downstream Kustomizations (tenants) from reconciling until infra is ready.
+  healthChecks:
+    - apiVersion: helm.toolkit.fluxcd.io/v2
+      kind: HelmRelease
+      name: meta-{{ .Values.localRegion }}     # rendered per-cluster
+      namespace: flux-system

@@ -1,0 +1,51 @@
+{{- include "plane.requireIdentity" . -}}
+# Per-tenant ingest limits (cardinality runbook §5.2 — defense in depth layer 2).
+# Tenant overrides referenced by active-drops.md entries.
+#
+# Two keys:
+#   limits.yaml         — Thanos Receive consumes this directly.
+#   tier-defaults.yaml  — documentation + CI lint contract. Onboarding PRs
+#                         that don't honour these for their tier are rejected
+#                         in review (cardinality-bomb.md §12).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: thanos-receive-limits-{{ .Values.plane.id }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "plane.labels" . | nindent 4 }}
+  annotations:
+    reloader.stakater.com/match: "true"
+    observability.bnpcib.internal/registry: "runbooks/active-drops.md"
+data:
+  limits.yaml: |
+    write:
+      global:
+        max_concurrency: 0       # unlimited at concurrency layer; quotas enforced per-tenant
+      default:
+        request:
+          size_bytes_limit: 0
+        tenants:
+          head_series_limit: {{ .Values.receive.limits.defaultActiveSeriesPerTenant }}
+          ingestion_rate_limit: {{ .Values.receive.limits.defaultIngestionRatePerTenant }}
+          ingestion_burst_size: {{ mul .Values.receive.limits.defaultIngestionRatePerTenant 2 }}
+      tenants:
+        {{- range $tenant, $cfg := .Values.receive.limits.overrides }}
+        {{ $tenant }}:
+          head_series_limit:    {{ $cfg.activeSeriesLimit }}
+          ingestion_rate_limit: {{ $cfg.ingestionRateLimit }}
+          ingestion_burst_size: {{ mul $cfg.ingestionRateLimit 2 }}
+        {{- end }}
+
+  # ---------------------------------------------------------------------
+  # Tier-default contract — NOT consumed by Thanos. CI / onboarding read this.
+  # ---------------------------------------------------------------------
+  tier-defaults.yaml: |
+    # When a tenant's cluster.role = <tier>, its receive.limits.overrides entry
+    # MUST match the values below unless an explicit waiver is recorded in the
+    # incident ticket / change record.
+    tiers:
+      {{- range $tier, $cfg := .Values.receive.limits.tierDefaults }}
+      {{ $tier }}:
+        activeSeriesLimit:  {{ $cfg.activeSeriesLimit }}
+        ingestionRateLimit: {{ $cfg.ingestionRateLimit }}
+      {{- end }}

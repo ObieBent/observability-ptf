@@ -1,0 +1,55 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: plane-poc-eu2
+  namespace: flux-system
+spec:
+  interval: 5m
+  releaseName: thanos
+  targetNamespace: thanos
+  install:
+    createNamespace: true
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+    cleanupOnFail: true
+  chart:
+    spec:
+      chart: ./helm/charts/plane
+      sourceRef:
+        kind: GitRepository
+        name: observability
+        namespace: flux-system
+  values:
+    plane:
+      id: poc-eu2
+      region: eu2
+      domain: thanos.internal
+    tiers:
+      gold:
+        enabled: true
+        bucketName: poc-eu2-gold
+        regulatedRetention: false
+      silver:
+        enabled: true
+        bucketName: poc-eu2-silver
+      bronze:
+        # Wired but disabled. Flipping `enabled: true` requires (Phase 2):
+        #   1. bucket `poc-eu2-bronze` provisioned on StorageGRID with IAM creds
+        #   2. SealedSecret `poc-eu2-bronze-objstore-config` committed
+        #   3. tier-default tenant overrides documented in receive-limits ConfigMap
+        #   4. cardinality runbook §12 collateral guardrails reviewed
+        enabled: false
+        bucketName: poc-eu2-bronze
+    objstore:
+      endpoint: storagegrid.eu2.internal
+      region: eu2
+    receive:
+      tls:
+        serverName: receive.poc-eu2.thanos.internal
+  valuesFrom:
+    - kind: ConfigMap
+      name: plane-poc-eu2-tenant-overrides
+      optional: true

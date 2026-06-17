@@ -1,0 +1,83 @@
+{{- if .Values.heartbeat.enabled -}}
+# THE dead-man's-switch.
+#
+# This CronJob is the ONLY mechanism that proves the meta-stack is alive.
+# Meta-monitoring runbook §0 rule 5: "The dead-man's-switch is sacred."
+# §9 rule 2: never silence the external heartbeat alert.
+#
+# If THIS CronJob fails to ping for 5 min, PagerDuty pages.
+# That page cannot be silenced from inside Kubernetes — by design.
+#
+# Both regional meta-stacks ping the SAME URL. Either keeps the silence at bay.
+# Both must fail simultaneously for the page to fire.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: meta-heartbeat
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: meta
+    app.kubernetes.io/component: heartbeat
+    meta-region: {{ .Values.meta.region }}
+  annotations:
+    observability.bnpcib.internal/critical: "do-not-disable"
+    observability.bnpcib.internal/runbook: "runbooks/meta-monitoring-outage.md#4-dead-mans-switch-fired"
+spec:
+  schedule: {{ .Values.heartbeat.schedule | quote }}
+  concurrencyPolicy: Forbid                    # better to skip than to overlap
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 10                   # keep failures for triage
+  startingDeadlineSeconds: 30
+  jobTemplate:
+    spec:
+      backoffLimit: 0                          # do not retry — next minute's run handles it
+      activeDeadlineSeconds: 30
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/component: heartbeat
+        spec:
+          restartPolicy: Never
+          priorityClassName: thanos-platform-critical
+          containers:
+            - name: ping
+              image: curlimages/curl@sha256:REPLACE_WITH_PINNED_DIGEST
+              env:
+                - name: HEARTBEAT_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.heartbeat.secretName }}
+                      key: url
+                - name: META_REGION
+                  value: {{ .Values.meta.region | quote }}
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  # Include the region tag so PagerDuty can distinguish
+                  # which meta-stack pinged. Both region pings count toward the same heartbeat.
+                  curl --fail --silent --show-error --max-time 10 \
+                    -X POST \
+                    -H "Content-Type: application/json" \
+                    -d "{\"region\":\"${META_REGION}\",\"ts\":\"$(date -u +%FT%TZ)\"}" \
+                    "${HEARTBEAT_URL}"
+---
+# The URL itself — SealedSecret. NEVER commit plaintext.
+# Out-of-band backup of URL: documented in vault note + offline doc per meta runbook §14.
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: {{ .Values.heartbeat.secretName }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    observability.bnpcib.internal/critical: "do-not-disable"
+spec:
+  encryptedData:
+    url: "REPLACE_WITH_KUBESEAL_OUTPUT"
+  template:
+    type: Opaque
+    metadata:
+      name: {{ .Values.heartbeat.secretName }}
+      namespace: {{ .Release.Namespace }}
+{{- end -}}

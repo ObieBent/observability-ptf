@@ -1,0 +1,111 @@
+# Chargeback values. Read `chargeback.md` before editing anything in §costModel.
+
+# --- Plane identity ---
+# Chargeback is deployed per plane (one chart per plane). Cross-plane consolidation
+# happens at the finance layer, not in this pipeline.
+plane:
+  id: ""                   # "poc-eu1"
+
+# --- Cost model (chargeback.md §3) ---
+# Source of truth for rates. PRs to this file require finance sign-off (chargeback.md §5.2).
+costModel:
+  currency: EUR
+  # Rate per 1,000 active series per month, by tier.
+  # Placeholder numbers — finance owns the real values.
+  tierRates:
+    gold:   0.50
+    silver: 0.30
+    bronze: 0.15
+  # Overage multiplier — applied to series above the team's provisioned quota.
+  overageMultiplier: 1.5
+  # Pro-rating granularity. v1 = daily; finer granularity is a v0.2 design decision.
+  prorateGranularity: daily
+  # Rounding for the final statement — €0.01 = cents.
+  roundingIncrement: 0.01
+  # Rounding mode — finance prefers half-even (banker's rounding) for fairness.
+  roundingMode: half-even
+
+# --- Recording rules (chargeback.md §4.1) ---
+# Ship as a ConfigMap; the plane Ruler mounts it via the plane chart's ruler-rules path.
+# Coupling documented in helm/charts/plane/README.md.
+recordingRules:
+  enabled: true
+  configMapName: thanos-ruler-rules-chargeback
+  # Group evaluation interval — 1m is the floor; lower is wasteful for monthly aggregation.
+  evalInterval: 1m
+
+# --- Monthly export CronJob (chargeback.md §4.2) ---
+exportJob:
+  enabled: true
+  # 1st of each month, 03:00 UTC — chargeback.md §5.1.
+  schedule: "0 3 1 * *"
+  image:
+    repository: registry.internal/observability/chargeback
+    digest: "sha256:REPLACE_WITH_PINNED_DIGEST"
+  resources:
+    requests: { cpu: "1", memory: "2Gi" }
+    limits:   { cpu: "2", memory: "4Gi" }
+  # Global QFE — read-only PromQL, executed with SRE-tier credentials.
+  globalQuerierURL: "https://global-querier.thanos.internal/api/v1/query"
+  # Timeout — 5d window queries can take minutes against cold StoreGW shards.
+  queryTimeout: 10m
+  # Job failure escalation — see chargeback.md §7.
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+
+# --- Statement archive (chargeback.md §4.3) ---
+# Separate bucket from observability buckets — different lifecycle (10 years), different IAM.
+archive:
+  bucketName: ""           # "poc-eu1-chargeback-archive" — REQUIRED, provisioned with finance IAM
+  endpoint: ""             # StorageGRID endpoint — same as plane's, but IAM-scoped to chargeback service
+  # Object retention — 10 years for regulatory.
+  retentionDays: 3650
+  credentialsSecret: chargeback-archive-credentials  # SealedSecret
+
+# --- Billing API integration (chargeback.md §4.2) ---
+# Internal billing system. Format and auth TBD with finance back-office;
+# skeleton assumes SFTP + CSV (most common in our environment).
+billingApi:
+  enabled: false           # disabled until finance integration confirmed
+  mode: sftp               # "sftp" | "rest"
+  sftp:
+    host: ""               # "billing-sftp.internal"
+    port: 22
+    user: chargeback-observability
+    path: /uploads/observability/
+    credentialsSecret: billing-sftp-credentials  # SealedSecret with SSH key
+  rest:
+    url: ""
+    credentialsSecret: ""
+
+# --- Tenant ledger (chargeback.md §4.4) ---
+# Source of truth for tenant → team → tier history and cost-center mapping.
+# Updates are change-controlled.
+ledger:
+  configMapName: chargeback-tenant-ledger
+  # Inline ledger for skeleton; production likely splits into a separate values file or
+  # an external CMDB sync.
+  entries: []
+    # - tenantId: team-payments
+    #   team: payments
+    #   costCenter: CC-12345
+    #   billingEntity: BNP-CIB-EU
+    #   history:
+    #     - from: "2026-01-15"
+    #       until: "2026-04-30"
+    #       tier: silver
+    #     - from: "2026-05-01"
+    #       until: null
+    #       tier: gold
+
+# --- Notifications ---
+notifications:
+  finance:
+    enabled: true
+    slackChannel: "#finance-observability"
+    emailDistribution: finance-observability@bnpcib.internal
+  teamLeads:
+    enabled: true
+    # Statement delivery handled by finance per chargeback.md §5.1 day-2 SLA;
+    # we just notify them their statement is ready.
+    slackChannelPattern: "#team-{team}-cost"

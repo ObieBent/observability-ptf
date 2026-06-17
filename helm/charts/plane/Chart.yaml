@@ -1,0 +1,11 @@
+apiVersion: v2
+name: plane
+description: Per-region Thanos data plane — Receive hashring (RF=3), Compactor per bucket (tier-per-plane), Store Gateway sharded, Querier, Query Frontend with per-tenant overrides, Ruler, Memcached, Alertmanager. One deployment per regional plane.
+type: application
+version: 0.1.0
+appVersion: "2026.06"
+keywords:
+  - thanos
+  - plane
+maintainers:
+  - name: Observability SRE squad

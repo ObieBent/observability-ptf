@@ -1,0 +1,32 @@
+# Cost model — the contract between SRE, finance, and consuming teams.
+# Read by the chargeback CronJob; lint-checked against plane chart's
+# receive-limits.overrides at PR review (chargeback.md §4.5).
+#
+# Changes to this ConfigMap require finance sign-off (chargeback.md §5.2).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: chargeback-cost-model
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: chargeback
+    app.kubernetes.io/component: cost-model
+    plane: {{ .Values.plane.id }}
+  annotations:
+    observability.bnpcib.internal/cost-model-version: "v0.1"
+    observability.bnpcib.internal/finance-approver: "REPLACE_ON_REAL_RATES"
+    observability.bnpcib.internal/effective-from: "REPLACE_ON_REAL_RATES"
+    observability.bnpcib.internal/design-doc: "chargeback.md"
+data:
+  cost-model.yaml: |
+    version: v0.1
+    currency: {{ .Values.costModel.currency }}
+    tierRates:
+      gold:   {{ .Values.costModel.tierRates.gold }}
+      silver: {{ .Values.costModel.tierRates.silver }}
+      bronze: {{ .Values.costModel.tierRates.bronze }}
+    overageMultiplier: {{ .Values.costModel.overageMultiplier }}
+    prorateGranularity: {{ .Values.costModel.prorateGranularity }}
+    rounding:
+      increment: {{ .Values.costModel.roundingIncrement }}
+      mode: {{ .Values.costModel.roundingMode }}

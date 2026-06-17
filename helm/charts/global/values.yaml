@@ -1,0 +1,59 @@
+# Global tier values. Lightweight — SRE-only traffic per PRD §4.4.
+
+image:
+  repository: quay.io/thanos/thanos
+  digest: "sha256:REPLACE_WITH_PINNED_DIGEST"
+
+# --- Plane fan-out targets ---
+# Each plane's Querier StoreAPI endpoint. Listed explicitly to make the residency
+# boundary visible in git (PRD §15: residency = SRE-only cross-plane reads).
+planes:
+  - id: poc-eu1
+    queriergRPC: "thanos-querier.poc-eu1.thanos.internal:10901"
+  - id: poc-eu2
+    queriergRPC: "thanos-querier.poc-eu2.thanos.internal:10901"
+
+# --- Global Querier ---
+querier:
+  replicas: 3
+  resources:
+    requests: { cpu: "4",  memory: "16Gi" }
+    limits:   { cpu: "8",  memory: "24Gi" }
+  maxConcurrent: 20
+  timeout: 2m
+  maxSamples: 50_000_000
+
+# --- Global Query Frontend ---
+queryFrontend:
+  replicas: 2
+  resources:
+    requests: { cpu: "2",  memory: "8Gi" }
+    limits:   { cpu: "4",  memory: "12Gi" }
+  splitInterval: 24h
+
+# --- Global Memcached ---
+memcached:
+  replicas: 3
+  resources:
+    requests: { cpu: "2",  memory: "16Gi" }
+    limits:   { cpu: "4",  memory: "16Gi" }
+  maxMemoryMB: 16384
+
+# --- Global Alertmanager (federates plane Alertmanagers) ---
+alertmanager:
+  replicas: 3
+  resources:
+    requests: { cpu: "2",  memory: "4Gi" }
+    limits:   { cpu: "4",  memory: "8Gi" }
+  storage: { size: 20Gi }
+
+# --- mTLS: dial planes with the global tier's client cert ---
+tls:
+  clientCertSecret: "global-querier-client-cert"
+
+# --- AuthZ: SRE-only at this tier (PRD §4.4) ---
+auth:
+  oidcGroupClaim: "groups"
+  allowedGroups:
+    - sre-observability-platform
+    - sre-on-call

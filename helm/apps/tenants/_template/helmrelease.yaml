@@ -1,0 +1,53 @@
+# TEMPLATE — clone this directory to apps/tenants/<cluster-id>/ for each new cluster.
+# Every field marked REQUIRED must be set; chart render will FAIL otherwise.
+#
+# Onboarding SLO: < 30 min from PR merge to first metric in Grafana (PRD §13.2).
+#
+# Active-drops registry (cardinality runbook §5.1) integrates via dropRules.additional below.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: edge-CLUSTER_ID            # REQUIRED — rename to match cluster.id
+  namespace: flux-system
+spec:
+  interval: 5m
+  releaseName: edge
+  targetNamespace: monitoring
+  install:
+    createNamespace: true
+    remediation: { retries: 3 }
+  upgrade:
+    remediation: { retries: 3 }
+  chart:
+    spec:
+      chart: ./helm/charts/edge
+      sourceRef:
+        kind: GitRepository
+        name: observability
+        namespace: flux-system
+  values:
+    cluster:
+      id: ""                  # REQUIRED — e.g. "trading-fra-prod-01"
+      region: ""              # REQUIRED — e.g. "eu1"
+      plane: ""               # REQUIRED — "poc-eu1" | "poc-eu2"
+      env: ""                 # REQUIRED — "prod" | "preprod" | "dev"
+      role: "silver"          # "gold" | "silver" | "bronze"
+      tenant: ""              # REQUIRED — team-level tenant ID
+      team: ""                # REQUIRED — owning team
+
+    prometheus:
+      remoteWrite:
+        url: ""               # REQUIRED — derived from cluster.plane, e.g. https://receive.poc-eu1.thanos.internal/api/v1/receive
+        tlsConfig:
+          serverName: ""      # REQUIRED — must match plane Receive server cert SAN
+
+    # Tenant-specific drop rules. Each entry MUST correspond to a DROP-* row
+    # in runbooks/active-drops.md. Entries without a ticket: line are rejected at PR review.
+    dropRules:
+      additional: []
+        # - sourceLabels: [__name__, user_id]
+        #   regex: 'http_requests_total;.+'
+        #   action: labeldrop
+        #   ticket: DROP-YYYYMMDD-NNN
+        #   sunset: "YYYY-MM-DDTHH:MMZ"
+        #   incident: INC-XXXX

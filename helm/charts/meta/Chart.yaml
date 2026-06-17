@@ -1,0 +1,11 @@
+apiVersion: v2
+name: meta
+description: Meta-monitoring stack (PRD §16) — small Prometheus + Thanos that scrapes the primary plane and itself's cross-region peer, with the external PagerDuty heartbeat that is the ultimate dead-man's-switch.
+type: application
+version: 0.1.0
+appVersion: "2026.06"
+keywords:
+  - thanos
+  - meta-monitoring
+maintainers:
+  - name: Observability SRE squad

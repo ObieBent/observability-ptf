@@ -1,0 +1,137 @@
+{{- include "plane.requireIdentity" . -}}
+# Receive — one StatefulSet per tier.
+# Pod count MUST equal the endpoint count in the hashring ConfigMap (see receive-hashring-configmap.yaml).
+# maxUnavailable HARDCODED to 1 (hashring runbook §12 rule 1) — do not parameterise.
+
+{{- range $name, $tier := .Values.tiers }}
+{{- if $tier.enabled }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: thanos-receive-{{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "plane.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: receive
+    tier: {{ $name }}
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  serviceName: thanos-receive-{{ $name }}
+  replicas: {{ $tier.receive.replicas }}
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1                           # HARDCODED — hashring runbook §12 rule 1
+      partition: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: receive
+      tier: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "plane.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: receive
+        tier: {{ $name }}
+        meta-scrape: "true"
+    spec:
+      priorityClassName: thanos-platform-critical
+      affinity:
+        # REQUIRED anti-affinity (sizing §3.1) — never colocate Receive replicas.
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: receive
+                  tier: {{ $name }}
+              topologyKey: kubernetes.io/hostname
+      terminationGracePeriodSeconds: 300          # WAL flush headroom — see receive runbook §6.1
+      containers:
+        - name: receive
+          image: {{ include "plane.image" $ }}
+          args:
+            - receive
+            - --label=replica="$(POD_NAME)"
+            - --label=plane="{{ $.Values.plane.id }}"
+            - --label=tier="{{ $name }}"
+            - --tsdb.path={{ $.Values.receive.tsdbPath }}
+            - --tsdb.retention={{ $.Values.receive.tsdbRetention }}
+            - --receive.local-endpoint=$(POD_NAME).thanos-receive-{{ $name }}.{{ $.Release.Namespace }}.svc.cluster.local:10901
+            - --receive.hashrings-file=/etc/thanos/hashring/hashring.json
+            - --receive.hashrings-algorithm=ketama
+            - --receive.replication-factor={{ $tier.receive.replicationFactor }}
+            - --receive.tenant-header=THANOS-TENANT
+            - --receive.default-tenant-id=__empty__   # writes without header bucketed; alerts on this catch §4.3 in cardinality runbook
+            - --objstore.config-file=/etc/thanos/objstore/objstore.yaml
+            - --grpc-server-tls-cert=/etc/thanos/certs/tls.crt
+            - --grpc-server-tls-key=/etc/thanos/certs/tls.key
+            - --grpc-server-tls-client-ca=/etc/thanos/certs/ca.crt   # mTLS — validate client cert SAN
+            - --http-address=0.0.0.0:10902
+            - --grpc-address=0.0.0.0:10901
+            - --remote-write.address=0.0.0.0:19291
+            - --receive-limits-config-file=/etc/thanos/limits/limits.yaml
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          ports:
+            - { name: http,         containerPort: 10902 }
+            - { name: grpc,         containerPort: 10901 }
+            - { name: remote-write, containerPort: 19291 }
+          resources: {{- toYaml $tier.receive.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data,     mountPath: {{ $.Values.receive.tsdbPath }} }
+            - { name: hashring, mountPath: /etc/thanos/hashring }
+            - { name: objstore, mountPath: /etc/thanos/objstore, readOnly: true }
+            - { name: certs,    mountPath: /etc/thanos/certs,    readOnly: true }
+            - { name: limits,   mountPath: /etc/thanos/limits,   readOnly: true }
+          readinessProbe:
+            httpGet: { path: /-/ready,   port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /-/healthy, port: http }
+            periodSeconds: 30
+      volumes:
+        - name: hashring
+          configMap: { name: thanos-receive-hashring-{{ $.Values.plane.id }} }
+        - name: objstore
+          secret: { secretName: "{{ $tier.bucketName }}-objstore-config" }
+        - name: certs
+          secret: { secretName: {{ $.Values.receive.tls.secretName }} }
+        - name: limits
+          configMap: { name: thanos-receive-limits-{{ $.Values.plane.id }} }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with $.Values.receive.storage.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $.Values.receive.storage.size }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: thanos-receive-{{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "plane.labels" $ | nindent 4 }}
+    tier: {{ $name }}
+spec:
+  clusterIP: None  # headless for hashring DNS resolution
+  ports:
+    - { name: http,         port: 10902 }
+    - { name: grpc,         port: 10901 }
+    - { name: remote-write, port: 19291 }
+  selector:
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/component: receive
+    tier: {{ $name }}
+{{- end }}
+{{- end }}

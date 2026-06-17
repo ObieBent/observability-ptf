@@ -1,0 +1,83 @@
+{{- if .Values.recordingRules.enabled -}}
+# Recording rules — chargeback.md §4.1.
+#
+# These rules MUST be evaluated by the plane Ruler. The plane chart's
+# `ruler-statefulset` mounts ConfigMaps matching `thanos-ruler-rules-*`
+# (glob); this ConfigMap is named accordingly.
+#
+# Editing this file changes how the bill is computed.
+# Do NOT change rule expressions without a chargeback.md §5.2 cost-model change record.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.recordingRules.configMapName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: chargeback
+    app.kubernetes.io/component: recording-rules
+    plane: {{ .Values.plane.id }}
+  annotations:
+    observability.bnpcib.internal/cost-model-version: "v0.1"
+    observability.bnpcib.internal/design-doc: "chargeback.md"
+data:
+  chargeback-rules.yaml: |
+    groups:
+      - name: chargeback.team_series
+        interval: {{ .Values.recordingRules.evalInterval }}
+        rules:
+          # 1-minute average per (team, tier, plane). Denoises scrape jitter.
+          # Note: thanos_receive_head_series is exposed by Receive per tenant;
+          # we project to team via the tenant label and inherit team via the
+          # external_labels block set by edge Prometheus (PRD §5.2).
+          - record: team:active_series:avg1m
+            expr: |
+              avg by (team, tier, plane) (
+                thanos_receive_head_series{plane="{{ .Values.plane.id }}"}
+              )
+
+          # Hourly max — operational dashboard signal. NOT used for billing.
+          - record: team:active_series:max1h
+            expr: max_over_time(team:active_series:avg1m[1h])
+
+          # 30-day P95 — THE billing number (chargeback.md §1 pitfall 1).
+          # P95 is chosen because it absorbs cardinality-bomb spikes
+          # (cardinality-bomb.md §0 rule 5) while still capturing sustained growth.
+          - record: team:active_series:p95_30d
+            expr: |
+              quantile_over_time(0.95,
+                team:active_series:avg1m[30d])
+
+          # Provisioned quota — sourced from receive-limits ConfigMap.
+          # The CI lint (chargeback.md §4.5) enforces that the override values
+          # here match the cost model. This rule surfaces the quota as a
+          # time series for the export job to read deterministically.
+          - record: team:active_series_quota
+            expr: |
+              max by (team, tier, plane) (
+                thanos_receive_tenant_head_series_limit{plane="{{ .Values.plane.id }}"}
+              )
+
+          # Overage — series above quota at 30d P95. Used by the export job
+          # to compute the overage_cost term in the statement formula
+          # (chargeback.md §3.2).
+          - record: team:active_series_overage:p95_30d
+            expr: |
+              clamp_min(
+                team:active_series:p95_30d - team:active_series_quota,
+                0
+              )
+
+      # Operational rules — not for billing, but useful for the cost-overview dashboard.
+      - name: chargeback.operational
+        interval: 1m
+        rules:
+          - record: team:active_series:current
+            expr: |
+              sum by (team, tier, plane) (
+                thanos_receive_head_series{plane="{{ .Values.plane.id }}"}
+              )
+
+          - record: team:active_series:quota_utilization
+            expr: |
+              team:active_series:current / team:active_series_quota
+{{- end -}}

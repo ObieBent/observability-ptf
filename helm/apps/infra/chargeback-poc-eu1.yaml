@@ -1,0 +1,38 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: chargeback-poc-eu1
+  namespace: flux-system
+spec:
+  interval: 5m
+  releaseName: chargeback
+  # Same namespace as the plane Ruler — the recording-rules ConfigMap must be
+  # mounted by the Ruler, so co-location is mandatory.
+  targetNamespace: thanos
+  install:
+    createNamespace: false        # plane chart creates it
+  upgrade:
+    remediation: { retries: 3 }
+  chart:
+    spec:
+      chart: ./helm/charts/chargeback
+      sourceRef:
+        kind: GitRepository
+        name: observability
+        namespace: flux-system
+  # Chargeback only makes sense once the plane is up and Receive has been
+  # exporting head_series for at least 30 days. Phase 2 deliverable.
+  dependsOn:
+    - name: plane-poc-eu1
+  values:
+    plane:
+      id: poc-eu1
+    archive:
+      bucketName: poc-eu1-chargeback-archive
+      endpoint: storagegrid.eu1.internal
+    billingApi:
+      enabled: false              # flip after finance back-office confirms
+    ledger:
+      # Inline entries for skeleton; production likely splits into a
+      # separate ConfigMap fed by a CMDB sync job.
+      entries: []

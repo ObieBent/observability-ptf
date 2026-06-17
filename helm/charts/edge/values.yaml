@@ -1,0 +1,141 @@
+# Edge chart values — baseline. Cluster-specific overrides come from
+# apps/tenants/<cluster-id>/helmrelease.yaml (Flux HelmRelease valuesFrom).
+
+# --- Cluster identity (REQUIRED — no defaults; HelmRelease must set) ---
+cluster:
+  id: ""                  # e.g. "trading-fra-prod-01"
+  region: ""              # e.g. "eu1"
+  plane: ""               # e.g. "poc-eu1" — which plane receives this cluster's writes
+  env: ""                 # "prod" | "preprod" | "dev"
+  role: "silver"          # "gold" | "silver" | "bronze" — PRD §5.4 tier
+  tenant: ""              # default tenant ID for this cluster (team-level per PRD §5.1)
+  team: ""                # team that owns this cluster
+
+# --- Prometheus HA pair ---
+prometheus:
+  image: quay.io/prometheus/prometheus@sha256:REPLACE_WITH_PINNED_DIGEST
+  replicas: 2
+  retention: 24h                # local TSDB; remote_write is the source of truth
+  resources:
+    # Sized per phase0-poc-sizing.md §5.1 — overridden by tier.
+    requests:
+      cpu: "4"
+      memory: "12Gi"
+    limits:
+      cpu: "8"
+      memory: "20Gi"
+  storage:
+    size: 100Gi
+    storageClassName: ""        # cluster-provided default
+  # Native histograms mandate per PRD §10.2
+  enableFeatures:
+    - native-histograms
+    - exemplar-storage
+  # remote_write tuning per phase0-poc-sizing.md §5.1
+  remoteWrite:
+    url: ""                     # set per tier below; default empty to force HelmRelease to set
+    queueConfig:
+      maxShards: 50
+      capacity: 10000
+      maxSamplesPerSend: 2000
+      minBackoff: 30ms
+      maxBackoff: 5s
+    # 2h WAL window — the implicit ingest SLO floor per PRD §8.1
+    walTruncateFrequency: 2h
+    # Tenant header per PRD §5.2
+    headers:
+      THANOS-TENANT: ""         # set by HelmRelease from .cluster.tenant
+    tlsConfig:
+      certFile: /etc/prometheus/certs/tls.crt
+      keyFile: /etc/prometheus/certs/tls.key
+      caFile: /etc/prometheus/certs/ca.crt
+      # SAN of the plane Receive server cert
+      serverName: ""            # e.g. "receive.poc-eu1.thanos.internal"
+
+# --- mTLS client cert (cert-manager Certificate CR) ---
+certificate:
+  enabled: true
+  issuerRef:
+    name: vault-pki-issuer       # cluster baseline provides this ClusterIssuer
+    kind: ClusterIssuer
+  duration: 2160h                # 90 days — PRD §11.1
+  renewBefore: 720h              # 30 days (1/3 of validity)
+  # SAN must equal cluster.id — Receive validates this against the THANOS-TENANT header per PRD §11
+  # Templates derive `dnsNames` from .cluster.id; HelmRelease should not override unless cluster has a non-default SAN policy.
+
+# --- Edge drop rules (defense-in-depth, PRD §5.3) ---
+# Default platform-wide drop list. Tenant-specific additions go in additionalDropRules.
+dropRules:
+  enabled: true
+  default:
+    # Drop high-cardinality labels we know are never useful
+    - sourceLabels: [trace_id]
+      action: labeldrop
+    - sourceLabels: [span_id]
+      action: labeldrop
+    - sourceLabels: [request_id]
+      action: labeldrop
+    - sourceLabels: [user_id]
+      action: labeldrop
+    - sourceLabels: [session_id]
+      action: labeldrop
+  # Additional, tenant-/cluster-scoped drops — populated by active-drops registry incident PRs.
+  additional: []
+    # - sourceLabels: [__name__, user_id]
+    #   regex: 'http_requests_total;.+'
+    #   action: labeldrop
+    #   target_label: user_id
+
+# --- Edge recording rules (PRD §7.3 hybrid) ---
+# Cluster-local SLI rollups. Cross-cluster rules go in plane Ruler, not here.
+recordingRules:
+  enabled: true
+  # Default set ships with onboarding bundle; teams can add via .additional
+  default: []
+  additional: []
+
+# --- Local Alertmanager (gold tier only — PRD §9.1) ---
+# Rendered only when cluster.role == "gold". Silver/bronze rely on Thanos Ruler centrally.
+alertmanager:
+  # Forced by template based on cluster.role; do not enable directly.
+  image: quay.io/prometheus/alertmanager@sha256:REPLACE_WITH_PINNED_DIGEST
+  replicas: 2
+  resources:
+    requests: { cpu: "2", memory: "4Gi" }
+    limits:   { cpu: "4", memory: "8Gi" }
+  storage:
+    size: 20Gi
+
+# --- Tier-specific overrides (resource scaling per phase0-poc-sizing.md §5.1) ---
+tiers:
+  gold:
+    prometheus:
+      resources:
+        requests: { cpu: "8",  memory: "24Gi" }
+        limits:   { cpu: "16", memory: "40Gi" }
+      storage: { size: 200Gi }
+    alertmanager:
+      enabled: true
+  silver:
+    prometheus:
+      resources:
+        requests: { cpu: "4",  memory: "12Gi" }
+        limits:   { cpu: "8",  memory: "20Gi" }
+      storage: { size: 100Gi }
+    alertmanager:
+      enabled: false
+  bronze:
+    prometheus:
+      resources:
+        requests: { cpu: "2",  memory: "6Gi" }
+        limits:   { cpu: "4",  memory: "12Gi" }
+      storage: { size: 40Gi }
+    alertmanager:
+      enabled: false
+
+# --- Observability of this chart's own state (meta-stack scrape target) ---
+serviceMonitor:
+  enabled: true
+  # Meta-stack in this cluster's region scrapes via this label selector
+  labels:
+    meta-scrape: "true"

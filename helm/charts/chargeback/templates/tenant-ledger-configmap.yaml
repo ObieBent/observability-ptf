@@ -1,0 +1,35 @@
+# Tenant ledger — chargeback.md §4.4.
+# Source of truth for tenant → team → cost-center mapping and tier history.
+#
+# Updates are change-controlled. PRs that add or modify entries must include:
+#   - Onboarding ticket (for new tenants)
+#   - Tier change approval (for tier history modifications)
+#   - Cost-center confirmation (for cost-center field)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.ledger.configMapName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: chargeback
+    app.kubernetes.io/component: tenant-ledger
+    plane: {{ .Values.plane.id }}
+  annotations:
+    observability.bnpcib.internal/design-doc: "chargeback.md"
+    observability.bnpcib.internal/ledger-version: "v0.1"
+data:
+  ledger.yaml: |
+    plane: {{ .Values.plane.id }}
+    entries:
+      {{- range .Values.ledger.entries }}
+      - tenantId: {{ .tenantId | quote }}
+        team: {{ .team | quote }}
+        costCenter: {{ .costCenter | quote }}
+        billingEntity: {{ .billingEntity | quote }}
+        history:
+          {{- range .history }}
+          - from: {{ .from | quote }}
+            until: {{ .until | quote }}
+            tier: {{ .tier | quote }}
+          {{- end }}
+      {{- end }}

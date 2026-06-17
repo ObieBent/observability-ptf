@@ -1,0 +1,195 @@
+# Plane chart values — baseline. Per-plane overrides via Flux HelmRelease
+# (apps/infra/plane-poc-eu1.yaml etc.).
+
+# --- Plane identity (REQUIRED) ---
+plane:
+  id: ""                  # "poc-eu1"
+  region: ""              # "eu1"
+  domain: ""              # "thanos.internal" — used for Receive server cert SAN
+
+# --- Thanos image (shared across components) ---
+image:
+  repository: quay.io/thanos/thanos
+  digest: "sha256:REPLACE_WITH_PINNED_DIGEST"
+  pullPolicy: IfNotPresent
+
+# --- Tier definitions (PRD §5.4, §6.2) ---
+# Each tier drives: one bucket, one Compactor, one Store Gateway shard, RF policy.
+# bronze disabled in Phase 0; values present for forward compatibility.
+tiers:
+  gold:
+    enabled: true
+    bucketName: ""                          # e.g. "poc-eu1-gold" — REQUIRED
+    # Gold tenants can opt in to 24mo 1h-downsampled retention for regulatory
+    # cases (PRD §6.3). Off by default — turning on doubles 1h-downsample storage.
+    regulatedRetention: false
+    receive:
+      replicas: 2                           # dedicated partition slice (PRD §5.4)
+      replicationFactor: 3                  # RF=3 still
+      resources:
+        requests: { cpu: "8",  memory: "32Gi" }
+        limits:   { cpu: "12", memory: "48Gi" }
+    compactor:
+      resources:
+        requests: { cpu: "4",  memory: "32Gi" }
+        limits:   { cpu: "8",  memory: "48Gi" }
+    rpo: 30s
+    rto: 30m
+  silver:
+    enabled: true
+    bucketName: ""                          # e.g. "poc-eu1-silver" — REQUIRED
+    regulatedRetention: false               # silver is never 24mo
+    receive:
+      replicas: 4                           # shared with priority
+      replicationFactor: 3
+      resources:
+        requests: { cpu: "8",  memory: "32Gi" }
+        limits:   { cpu: "12", memory: "48Gi" }
+    compactor:
+      resources:
+        requests: { cpu: "4",  memory: "32Gi" }
+        limits:   { cpu: "8",  memory: "48Gi" }
+    rpo: 30s
+    rto: 1h
+  bronze:
+    # Phase 2+ per PRD §17 / phase0-poc-sizing.md §12. Wiring present so the
+    # chart is bronze-ready; flipping `enabled: true` AND provisioning the
+    # bucket + SealedSecret + tier-default tenant overrides is itself a
+    # Phase 2 change-controlled action.
+    enabled: false
+    bucketName: ""                          # e.g. "poc-eu1-bronze" once provisioned
+    regulatedRetention: false               # bronze is never regulated; flag exists for schema parity
+    receive:
+      # Bronze shares Receive replicas across many tenants (PRD §5.4 "shared").
+      # Smaller partition; tighter per-tenant defaults compensate for the
+      # noisy-neighbor risk called out in cardinality-bomb.md §12.
+      replicas: 2
+      replicationFactor: 3
+      resources:
+        requests: { cpu: "4",  memory: "16Gi" }
+        limits:   { cpu: "8",  memory: "24Gi" }
+    compactor:
+      resources:
+        requests: { cpu: "2",  memory: "16Gi" }
+        limits:   { cpu: "4",  memory: "24Gi" }
+    rpo: 2m
+    rto: 4h
+
+# --- Receive (cross-tier shared config) ---
+receive:
+  tsdbRetention: 4h                         # sizing §3.1 — survives one missed flush
+  tsdbPath: /var/thanos/receive
+  storage:
+    size: 200Gi
+    storageClassName: ""
+  # Server TLS — cert-manager Certificate CR rendered separately
+  tls:
+    secretName: "receive-server-cert"
+    serverName: ""                          # e.g. "receive.poc-eu1.thanos.internal"
+  # Per-tenant limits ConfigMap (cardinality runbook §5.2)
+  limits:
+    # Thanos Receive enforces ONE per-tenant default. We pick silver as the
+    # platform-wide default — silver is the most common tier and the safest
+    # mistake to make (tighter than gold, looser than bronze).
+    defaultActiveSeriesPerTenant: 2_000_000
+    defaultIngestionRatePerTenant: 350_000  # samples/s
+
+    # Per-tier defaults (documentation + onboarding contract — NOT enforced by
+    # Thanos natively). When onboarding a tenant, the cluster's HelmRelease
+    # MUST add an explicit override matching its tier's defaults below;
+    # tier-default values are emitted as a second key in the ConfigMap so CI
+    # can lint onboarding PRs against them.
+    #
+    # Reference: cardinality-bomb.md §12 footgun — bronze tenants get tighter
+    # defaults to compensate for shared-partition noisy-neighbor risk.
+    tierDefaults:
+      gold:
+        activeSeriesLimit: 5_000_000        # generous — gold has dedicated partition
+        ingestionRateLimit: 750_000
+      silver:
+        activeSeriesLimit: 2_000_000
+        ingestionRateLimit: 350_000
+      bronze:
+        activeSeriesLimit: 1_000_000        # ~50% of silver — collateral-risk mitigation
+        ingestionRateLimit: 175_000
+
+    # Tenant-specific overrides — populated by onboarding bundle, NOT live-edit.
+    # Each entry MUST track to a tenant whose cluster.role determines its base
+    # tier defaults; arbitrary numbers without a tier basis are rejected at PR review.
+    overrides: {}
+      # team-payments:
+      #   tier: gold                        # documentation key — must match cluster.role
+      #   activeSeriesLimit: 5_000_000
+      #   ingestionRateLimit: 750_000
+
+# --- Store Gateway ---
+storeGateway:
+  replicas: 3                               # per tier, sizing §3.2
+  resources:
+    requests: { cpu: "4",  memory: "24Gi" }
+    limits:   { cpu: "8",  memory: "32Gi" }
+  indexCacheSize: 8GB
+  storage:
+    size: 50Gi
+
+# --- Querier ---
+querier:
+  replicas: 3                               # sizing §3.3
+  resources:
+    requests: { cpu: "4",  memory: "16Gi" }
+    limits:   { cpu: "8",  memory: "24Gi" }
+  maxConcurrent: 20
+  timeout: 2m
+  maxSamples: 50_000_000
+
+# --- Query Frontend ---
+queryFrontend:
+  replicas: 2                               # sizing §3.4
+  resources:
+    requests: { cpu: "2",  memory: "8Gi" }
+    limits:   { cpu: "4",  memory: "12Gi" }
+  splitInterval: 24h
+  maxRetries: 3
+  # Per-tenant overrides — populated by qfe runbook §5.3 incident PRs (active-shields registry).
+  overrides: {}
+    # team-payments:
+    #   max_queries_per_tenant: 4
+    #   max_query_parallelism: 4
+
+# --- Ruler ---
+ruler:
+  replicas: 2                               # sizing §3.6
+  resources:
+    requests: { cpu: "4",  memory: "16Gi" }
+    limits:   { cpu: "8",  memory: "24Gi" }
+  evalInterval: 30s
+  storage:
+    size: 100Gi
+
+# --- Memcached ---
+memcached:
+  replicas: 3                               # sizing §3.7
+  resources:
+    requests: { cpu: "2",  memory: "24Gi" }
+    limits:   { cpu: "4",  memory: "24Gi" }
+  # 3 logical caches, one pool, three prefixes (sizing §3.7)
+  maxMemoryMB: 24576
+
+# --- Alertmanager ---
+alertmanager:
+  replicas: 3                               # sizing §3.8
+  resources:
+    requests: { cpu: "2",  memory: "4Gi" }
+    limits:   { cpu: "4",  memory: "8Gi" }
+  storage:
+    size: 20Gi
+
+# --- Object storage (StorageGRID) ---
+objstore:
+  type: S3
+  endpoint: ""                              # e.g. "storagegrid.eu1.internal"
+  region: ""                                # StorageGRID region label
+  # Credentials sealed-secret name — chart references; not rendered.
+  credentialsSecret: "storagegrid-credentials"
+  # TLS verification — never disable
+  insecure: false

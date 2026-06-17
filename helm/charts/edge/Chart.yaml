@@ -1,0 +1,13 @@
+apiVersion: v2
+name: edge
+description: Per-cluster edge observability bundle — Prometheus HA pair, remote_write to plane Receive, cert-manager mTLS client cert, edge recording rules, defense-in-depth drop rules, conditional local Alertmanager for gold-tier clusters.
+type: application
+version: 0.1.0
+appVersion: "2026.06"
+keywords:
+  - thanos
+  - prometheus
+  - edge
+home: https://github.com/<org>/observability
+maintainers:
+  - name: Observability SRE squad

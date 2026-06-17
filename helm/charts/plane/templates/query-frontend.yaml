@@ -1,0 +1,98 @@
+{{- include "plane.requireIdentity" . -}}
+# Query Frontend + per-tenant overrides ConfigMap.
+# Overrides file is the artefact referenced by active-shields.md entries (qfe runbook §5.3).
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: thanos-query-frontend-overrides-{{ .Values.plane.id }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "plane.labels" . | nindent 4 }}
+  annotations:
+    reloader.stakater.com/match: "true"
+    observability.bnpcib.internal/registry: "runbooks/active-shields.md"
+data:
+  overrides.yaml: |
+    overrides:
+      {{- range $tenant, $cfg := .Values.queryFrontend.overrides }}
+      {{ $tenant }}:
+        {{- toYaml $cfg | nindent 8 }}
+      {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: thanos-query-frontend
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: query-frontend
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  replicas: {{ .Values.queryFrontend.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: query-frontend
+  template:
+    metadata:
+      labels:
+        {{- include "plane.labels" . | nindent 8 }}
+        app.kubernetes.io/component: query-frontend
+        meta-scrape: "true"
+    spec:
+      priorityClassName: thanos-platform-critical
+      containers:
+        - name: query-frontend
+          image: {{ include "plane.image" . }}
+          args:
+            - query-frontend
+            - --query-frontend.downstream-url=http://thanos-querier:10902
+            - --query-range.split-interval={{ .Values.queryFrontend.splitInterval }}
+            - --query-range.max-retries-per-request={{ .Values.queryFrontend.maxRetries }}
+            - --query-range.response-cache-config-file=/etc/thanos/cache/results.yaml
+            - --labels.response-cache-config-file=/etc/thanos/cache/labels.yaml
+            - --http-address=0.0.0.0:10902
+            # Per-tenant overrides loaded by the prom-label-proxy sidecar — see README §2 footgun.
+          ports:
+            - { name: http, containerPort: 10902 }
+          resources: {{- toYaml .Values.queryFrontend.resources | nindent 12 }}
+          volumeMounts:
+            - { name: cache,     mountPath: /etc/thanos/cache,     readOnly: true }
+            - { name: overrides, mountPath: /etc/thanos/overrides, readOnly: true }
+        # Sidecar: per-tenant limit / label enforcement.
+        # Thanos QFE's native per-tenant queueing is thinner than Mimir's (qfe runbook §13).
+        # This sidecar is THE enforcement point referenced by active-shields.md.
+        - name: tenant-proxy
+          image: quay.io/prometheuscommunity/prom-label-proxy@sha256:REPLACE_WITH_PINNED_DIGEST
+          args:
+            - --label=tenant
+            - --upstream=http://localhost:10902
+            - --insecure-listen-address=0.0.0.0:9095
+            - --rules-with-active-alerts
+            # Overrides config consumed here, not by Thanos QFE itself.
+            - --config-file=/etc/thanos/overrides/overrides.yaml
+          ports:
+            - { name: proxy, containerPort: 9095 }
+          volumeMounts:
+            - { name: overrides, mountPath: /etc/thanos/overrides, readOnly: true }
+      volumes:
+        - name: cache
+          configMap: { name: thanos-cache-config }
+        - name: overrides
+          configMap: { name: thanos-query-frontend-overrides-{{ .Values.plane.id }} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: thanos-query-frontend
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "plane.labels" . | nindent 4 }}
+spec:
+  ports:
+    - { name: proxy, port: 9095, targetPort: proxy }   # tenant traffic via proxy
+    - { name: http,  port: 10902, targetPort: http }   # SRE bypass for debugging
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: query-frontend

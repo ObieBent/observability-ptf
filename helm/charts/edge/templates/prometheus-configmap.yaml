@@ -1,0 +1,68 @@
+{{- include "edge.requireClusterIdentity" . -}}
+{{- $tier := index .Values.tiers .Values.cluster.role -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "edge.fullname" . }}-prometheus
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "edge.labels" . | nindent 4 }}
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      scrape_timeout: 10s
+      evaluation_interval: 30s
+      # MANDATORY external labels (PRD §5.2). Missing any of these = Receive rejects writes.
+      external_labels:
+        tenant: {{ .Values.cluster.tenant | quote }}
+        team: {{ .Values.cluster.team | quote }}
+        cluster: {{ .Values.cluster.id | quote }}
+        region: {{ .Values.cluster.region | quote }}
+        plane: {{ .Values.cluster.plane | quote }}
+        env: {{ .Values.cluster.env | quote }}
+        cluster_role: {{ .Values.cluster.role | quote }}
+        # replica label is set per-pod via $(POD_NAME) in StatefulSet env; Receive dedups on it.
+
+    rule_files:
+      - /etc/prometheus/rules/*.yaml
+
+    scrape_configs:
+      # Service discovery for in-cluster targets. Concrete configs ship with cluster baseline,
+      # included here via additional-scrape-configs Secret (not in this chart).
+      - job_name: kubernetes-pods
+        kubernetes_sd_configs:
+          - role: pod
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          # ... (truncated — standard k8s SD relabel)
+
+    remote_write:
+      - url: {{ .Values.prometheus.remoteWrite.url | quote }}
+        # Native histograms (PRD §10.2)
+        send_native_histograms: true
+        # Snappy on by default; explicit for the runbook reader
+        tls_config:
+          cert_file: {{ .Values.prometheus.remoteWrite.tlsConfig.certFile }}
+          key_file:  {{ .Values.prometheus.remoteWrite.tlsConfig.keyFile }}
+          ca_file:   {{ .Values.prometheus.remoteWrite.tlsConfig.caFile }}
+          server_name: {{ .Values.prometheus.remoteWrite.tlsConfig.serverName | quote }}
+        headers:
+          THANOS-TENANT: {{ .Values.cluster.tenant | quote }}
+        queue_config:
+          max_shards: {{ .Values.prometheus.remoteWrite.queueConfig.maxShards }}
+          capacity: {{ .Values.prometheus.remoteWrite.queueConfig.capacity }}
+          max_samples_per_send: {{ .Values.prometheus.remoteWrite.queueConfig.maxSamplesPerSend }}
+          min_backoff: {{ .Values.prometheus.remoteWrite.queueConfig.minBackoff }}
+          max_backoff: {{ .Values.prometheus.remoteWrite.queueConfig.maxBackoff }}
+        # write_relabel_configs are loaded from the drop-rules ConfigMap via volume mount + include.
+        # See prometheus-statefulset.yaml: --config.file uses a wrapper that concatenates.
+
+{{- if and (eq .Values.cluster.role "gold") $tier.alertmanager.enabled }}
+    alerting:
+      alertmanagers:
+        - static_configs:
+            - targets:
+                - {{ include "edge.fullname" . }}-alertmanager:9093
+{{- end }}

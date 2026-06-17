@@ -1,0 +1,78 @@
+# Meta-stack values. Intentionally small. Meta is sized to OBSERVE, not absorb.
+# Meta-monitoring runbook §9 rule 3: never scale meta-stack reactively.
+
+meta:
+  region: ""              # "eu1" — REQUIRED
+  peer:
+    # Cross-peer scrape target — the OTHER region's meta-stack (PRD §16).
+    # If both planes' meta-stacks each scrape each other, neither can hide a failure.
+    region: ""            # "eu2"
+    metaPromURL: ""       # "http://prometheus-meta.meta-eu2.thanos.internal:9090"
+
+# --- Targets in the primary plane this meta-stack monitors ---
+#
+# Receive / Store Gateway / Compactor are tier-scoped (one per tier per PRD §6.2).
+# Querier / Query Frontend / Ruler / Alertmanager are shared per plane.
+#
+# When bronze is enabled in a plane, add a `bronze:` block under perTier here.
+primaryPlane:
+  id: ""                  # "poc-eu1"
+  namespace: "thanos"
+  endpoints:
+    shared:
+      querier:       ""    # "thanos-querier.poc-eu1.thanos.internal:10902"
+      queryFrontend: ""    # "thanos-query-frontend.poc-eu1.thanos.internal:10902"
+      ruler:         ""    # "thanos-ruler.poc-eu1.thanos.internal:10902"
+      alertmanager:  ""    # "thanos-alertmanager.poc-eu1.thanos.internal:9093"
+    perTier:
+      # Map of tier name → component endpoints. Iterated by the scrape configmap.
+      # Add a `bronze:` block here when bronze is enabled on the corresponding plane.
+      gold: {}
+        # receive:      "thanos-receive-gold.poc-eu1.thanos.internal:10902"
+        # storeGateway: "thanos-store-gold.poc-eu1.thanos.internal:10902"
+        # compactor:    "thanos-compactor-gold.poc-eu1.thanos.internal:10902"
+      silver: {}
+        # receive:      "thanos-receive-silver.poc-eu1.thanos.internal:10902"
+        # storeGateway: "thanos-store-silver.poc-eu1.thanos.internal:10902"
+        # compactor:    "thanos-compactor-silver.poc-eu1.thanos.internal:10902"
+
+# --- Meta-Prometheus (small) ---
+prometheus:
+  image: quay.io/prometheus/prometheus@sha256:REPLACE_WITH_PINNED_DIGEST
+  replicas: 1                    # meta-stack runbook §14: small Receive RF=2, single meta-Prom is fine
+  retention: 48h
+  resources:
+    requests: { cpu: "2", memory: "8Gi" }
+    limits:   { cpu: "4", memory: "12Gi" }
+  storage:
+    size: 50Gi
+
+# --- Meta-Thanos Receive (RF=2 simplification per meta runbook §14) ---
+receive:
+  replicas: 2
+  resources:
+    requests: { cpu: "2", memory: "8Gi" }
+    limits:   { cpu: "4", memory: "12Gi" }
+  storage:
+    size: 100Gi
+
+# --- Meta-Alertmanager ---
+alertmanager:
+  image: quay.io/prometheus/alertmanager@sha256:REPLACE_WITH_PINNED_DIGEST
+  replicas: 3
+  resources:
+    requests: { cpu: "1", memory: "2Gi" }
+    limits:   { cpu: "2", memory: "4Gi" }
+  storage:
+    size: 10Gi
+
+# --- The dead-man's-switch — meta runbook §4 ---
+heartbeat:
+  enabled: true
+  # CronJob runs every minute; pings external PagerDuty heartbeat URL.
+  # URL stored as SealedSecret — never in plaintext (meta runbook §14 footgun:
+  # if sealed-secrets controller is down, URL is unreachable — document URL out-of-band).
+  schedule: "* * * * *"
+  secretName: "heartbeat-url"
+  # PagerDuty fires if no ping arrives in this window. Defaults to 5 min (meta runbook §4).
+  alertThreshold: 5m

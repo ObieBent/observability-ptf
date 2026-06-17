@@ -1,0 +1,49 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: meta-eu1
+  namespace: flux-system
+spec:
+  interval: 5m
+  releaseName: meta
+  targetNamespace: meta-monitoring
+  install:
+    createNamespace: true
+  chart:
+    spec:
+      chart: ./helm/charts/meta
+      sourceRef:
+        kind: GitRepository
+        name: observability
+        namespace: flux-system
+  values:
+    meta:
+      region: eu1
+      peer:
+        region: eu2
+        metaPromURL: http://prometheus-meta.meta-eu2.thanos.internal:9090
+    primaryPlane:
+      id: poc-eu1
+      namespace: thanos
+      endpoints:
+        shared:
+          querier:       thanos-querier.poc-eu1.thanos.internal:10902
+          queryFrontend: thanos-query-frontend.poc-eu1.thanos.internal:10902
+          ruler:         thanos-ruler.poc-eu1.thanos.internal:10902
+          alertmanager:  thanos-alertmanager.poc-eu1.thanos.internal:9093
+        perTier:
+          gold:
+            receive:      thanos-receive-gold.poc-eu1.thanos.internal:10902
+            storeGateway: thanos-store-gold.poc-eu1.thanos.internal:10902
+            compactor:    thanos-compactor-gold.poc-eu1.thanos.internal:10902
+          silver:
+            receive:      thanos-receive-silver.poc-eu1.thanos.internal:10902
+            storeGateway: thanos-store-silver.poc-eu1.thanos.internal:10902
+            compactor:    thanos-compactor-silver.poc-eu1.thanos.internal:10902
+          # bronze:    # enable in sync with plane-poc-eu1 tiers.bronze.enabled
+          #   receive:      thanos-receive-bronze.poc-eu1.thanos.internal:10902
+          #   storeGateway: thanos-store-bronze.poc-eu1.thanos.internal:10902
+          #   compactor:    thanos-compactor-bronze.poc-eu1.thanos.internal:10902
+    heartbeat:
+      enabled: true
+      secretName: heartbeat-url    # SealedSecret pre-provisioned out-of-band per meta runbook §14

@@ -1,0 +1,33 @@
+{{- include "edge.requireClusterIdentity" . -}}
+{{- if .Values.certificate.enabled -}}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "edge.fullname" . }}-client
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "edge.labels" . | nindent 4 }}
+  # Bridge cert escape hatch (mtls-cert-rotation-failure.md §7) lives outside this CR —
+  # do not annotate manually.
+spec:
+  secretName: {{ include "edge.fullname" . }}-client-cert
+  # 90-day cert, renew at 60d (1/3 remaining) per PRD §11.1
+  duration: {{ .Values.certificate.duration }}
+  renewBefore: {{ .Values.certificate.renewBefore }}
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    rotationPolicy: Always
+  # Subject CN and SAN MUST equal cluster.id. Receive checks this against
+  # the THANOS-TENANT header (PRD §11.2). Wrong SAN = §5.G in cert runbook.
+  commonName: {{ .Values.cluster.id }}
+  dnsNames:
+    - {{ .Values.cluster.id }}
+    - {{ .Values.cluster.id }}.{{ .Values.cluster.region }}.cluster
+  usages:
+    - digital signature
+    - key encipherment
+    - client auth
+  issuerRef:
+    name: {{ .Values.certificate.issuerRef.name }}
+    kind: {{ .Values.certificate.issuerRef.kind }}
+{{- end -}}

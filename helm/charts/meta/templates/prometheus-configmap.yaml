@@ -1,0 +1,81 @@
+# Meta-Prometheus scrape config — scrapes:
+#   1. THIS region's primary plane: shared components + every enabled tier
+#      (gold / silver / bronze) of tier-scoped components.
+#   2. The OTHER region's meta-Prom (cross-peer health, PRD §16).
+#
+# Cross-peer means region-A's meta sees region-B's meta. If A's meta dies,
+# B knows. If both die, the heartbeat CronJob (heartbeat-cronjob.yaml) catches it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: meta-prometheus
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/component: meta-prometheus
+    meta-region: {{ .Values.meta.region }}
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 30s
+      scrape_timeout: 10s
+      external_labels:
+        meta_region: {{ .Values.meta.region | quote }}
+        scrape_role: meta
+
+    scrape_configs:
+      # === Shared (plane-wide) components — one scrape each ===
+      {{- range $component, $endpoint := .Values.primaryPlane.endpoints.shared }}
+      {{- if $endpoint }}
+      - job_name: primary-{{ $component }}
+        static_configs:
+          - targets: [{{ $endpoint | quote }}]
+            labels:
+              primary_plane: {{ $.Values.primaryPlane.id | quote }}
+              component: {{ $component | quote }}
+        scheme: https
+        tls_config:
+          ca_file: /etc/meta/certs/ca.crt
+          cert_file: /etc/meta/certs/tls.crt
+          key_file:  /etc/meta/certs/tls.key
+      {{- end }}
+      {{- end }}
+
+      # === Tier-scoped components — Receive / Store Gateway / Compactor ===
+      # One scrape per (tier × component). Bronze appears here automatically
+      # when its perTier block is populated.
+      {{- range $tier, $components := .Values.primaryPlane.endpoints.perTier }}
+      {{- range $component, $endpoint := $components }}
+      {{- if $endpoint }}
+      - job_name: primary-{{ $component }}-{{ $tier }}
+        static_configs:
+          - targets: [{{ $endpoint | quote }}]
+            labels:
+              primary_plane: {{ $.Values.primaryPlane.id | quote }}
+              component: {{ $component | quote }}
+              tier: {{ $tier | quote }}
+        scheme: https
+        tls_config:
+          ca_file: /etc/meta/certs/ca.crt
+          cert_file: /etc/meta/certs/tls.crt
+          key_file:  /etc/meta/certs/tls.key
+      {{- end }}
+      {{- end }}
+      {{- end }}
+
+      # === Cross-peer meta-stack ===
+      - job_name: cross-peer-meta
+        static_configs:
+          - targets: [{{ .Values.meta.peer.metaPromURL | quote }}]
+            labels:
+              meta_peer_region: {{ .Values.meta.peer.region | quote }}
+              relationship: cross-peer
+        scheme: https
+
+    # Remote write to meta-Receive in this region. Long-term meta history.
+    remote_write:
+      - url: http://meta-receive.{{ .Release.Namespace }}.svc.cluster.local:19291/api/v1/receive
+        headers:
+          THANOS-TENANT: meta
+        queue_config:
+          max_shards: 10
+          max_samples_per_send: 1000

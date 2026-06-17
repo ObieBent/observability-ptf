@@ -1,0 +1,32 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: global
+  namespace: flux-system
+spec:
+  interval: 5m
+  releaseName: global
+  targetNamespace: thanos-global
+  install:
+    createNamespace: true
+  chart:
+    spec:
+      chart: ./helm/charts/global
+      sourceRef:
+        kind: GitRepository
+        name: observability
+        namespace: flux-system
+  # Global tier should not be reconciled until both planes are healthy.
+  dependsOn:
+    - name: plane-poc-eu1
+    - name: plane-poc-eu2
+  values:
+    planes:
+      - id: poc-eu1
+        queriergRPC: thanos-querier.poc-eu1.thanos.internal:10901
+      - id: poc-eu2
+        queriergRPC: thanos-querier.poc-eu2.thanos.internal:10901
+    auth:
+      allowedGroups:
+        - sre-observability-platform
+        - sre-on-call

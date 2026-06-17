@@ -1,0 +1,104 @@
+{{- if .Values.exportJob.enabled -}}
+# Monthly export — chargeback.md §4.2.
+#
+# Runs at 03:00 UTC on the 1st of each month. Queries global QFE for the
+# prior month's per-team P95 active series, applies the cost model, writes
+# statements to the archive bucket, posts to the billing API.
+#
+# Failure modes per chargeback.md §7. backoffLimit=0: never auto-retry —
+# a wrong number silently retried is worse than a missing statement.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: chargeback-monthly-export
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: chargeback
+    app.kubernetes.io/component: monthly-export
+    plane: {{ .Values.plane.id }}
+  annotations:
+    observability.bnpcib.internal/design-doc: "chargeback.md"
+    observability.bnpcib.internal/runbook: "chargeback.md#7-failure-modes"
+spec:
+  schedule: {{ .Values.exportJob.schedule | quote }}
+  # Forbid overlapping runs; if a previous month's run is still in flight
+  # at month-boundary, something is badly wrong and the next run should NOT start.
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 12     # one year of run history visible
+  failedJobsHistoryLimit: 12
+  startingDeadlineSeconds: 600
+  jobTemplate:
+    spec:
+      backoffLimit: {{ .Values.exportJob.backoffLimit }}        # 0 — see header
+      activeDeadlineSeconds: {{ .Values.exportJob.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/component: monthly-export
+            meta-scrape: "true"
+        spec:
+          restartPolicy: Never
+          priorityClassName: thanos-platform-critical
+          serviceAccountName: chargeback-exporter
+          containers:
+            - name: exporter
+              image: {{ .Values.exportJob.image.repository }}@{{ .Values.exportJob.image.digest }}
+              env:
+                - name: PLANE_ID
+                  value: {{ .Values.plane.id | quote }}
+                - name: GLOBAL_QUERIER_URL
+                  value: {{ .Values.exportJob.globalQuerierURL | quote }}
+                - name: QUERY_TIMEOUT
+                  value: {{ .Values.exportJob.queryTimeout | quote }}
+                - name: ARCHIVE_BUCKET
+                  value: {{ .Values.archive.bucketName | quote }}
+                - name: ARCHIVE_ENDPOINT
+                  value: {{ .Values.archive.endpoint | quote }}
+                - name: COST_MODEL_PATH
+                  value: /etc/chargeback/cost-model.yaml
+                - name: LEDGER_PATH
+                  value: /etc/chargeback/ledger.yaml
+                - name: BILLING_API_ENABLED
+                  value: {{ .Values.billingApi.enabled | quote }}
+                - name: BILLING_API_MODE
+                  value: {{ .Values.billingApi.mode | quote }}
+              args:
+                # The exporter is a self-contained image. Logical steps:
+                #   1. Determine billing month = prior calendar month UTC.
+                #   2. For each tenant in the ledger:
+                #      a. Query team:active_series:p95_30d at month-end timestamp.
+                #      b. Query team:active_series_quota at month-end timestamp.
+                #      c. Walk the tenant's tier history to compute tier-days.
+                #      d. Apply cost model (chargeback.md §3.4) → base + overage.
+                #      e. Build statement.json + evidence.json (queries, ULIDs, results).
+                #   3. Write archive bucket atomically: write .tmp objects,
+                #      verify all teams complete, then rename.
+                #   4. Post statement-summary to finance channel + email.
+                #   5. If billing API enabled, push statements via SFTP/REST.
+                #   6. Exit 0 on full success only — partial success = exit 1.
+                - --plane=$(PLANE_ID)
+                - --month=auto-prior
+                - --cost-model=$(COST_MODEL_PATH)
+                - --ledger=$(LEDGER_PATH)
+                - --archive-bucket=$(ARCHIVE_BUCKET)
+              volumeMounts:
+                - { name: cost-model,    mountPath: /etc/chargeback/cost-model.yaml,    subPath: cost-model.yaml,    readOnly: true }
+                - { name: ledger,        mountPath: /etc/chargeback/ledger.yaml,        subPath: ledger.yaml,        readOnly: true }
+                - { name: archive-creds, mountPath: /etc/chargeback/archive-credentials, readOnly: true }
+                {{- if .Values.billingApi.enabled }}
+                - { name: billing-creds, mountPath: /etc/chargeback/billing-credentials, readOnly: true }
+                {{- end }}
+              resources: {{- toYaml .Values.exportJob.resources | nindent 16 }}
+          volumes:
+            - name: cost-model
+              configMap: { name: chargeback-cost-model }
+            - name: ledger
+              configMap: { name: {{ .Values.ledger.configMapName }} }
+            - name: archive-creds
+              secret: { secretName: {{ .Values.archive.credentialsSecret }} }
+            {{- if .Values.billingApi.enabled }}
+            - name: billing-creds
+              secret:
+                secretName: {{ ternary .Values.billingApi.sftp.credentialsSecret .Values.billingApi.rest.credentialsSecret (eq .Values.billingApi.mode "sftp") }}
+            {{- end }}
+{{- end -}}

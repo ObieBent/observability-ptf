@@ -1,0 +1,83 @@
+{{- include "plane.requireIdentity" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: thanos-querier
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: querier
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  replicas: {{ .Values.querier.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: querier
+  template:
+    metadata:
+      labels:
+        {{- include "plane.labels" . | nindent 8 }}
+        app.kubernetes.io/component: querier
+        meta-scrape: "true"
+    spec:
+      priorityClassName: thanos-platform-critical
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/component: querier
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: querier
+          image: {{ include "plane.image" . }}
+          args:
+            - query
+            - --http-address=0.0.0.0:10902
+            - --grpc-address=0.0.0.0:10901
+            - --query.replica-label=replica           # dedup HA Prometheus pairs
+            - --query.timeout={{ .Values.querier.timeout }}
+            - --query.max-concurrent={{ .Values.querier.maxConcurrent }}
+            - --query.max-samples={{ .Values.querier.maxSamples }}
+            # Fan-out targets — all tiers' Receive + Store Gateways + Ruler
+            {{- range $name, $tier := .Values.tiers }}
+            {{- if $tier.enabled }}
+            - --endpoint=dnssrv+_grpc._tcp.thanos-receive-{{ $name }}.{{ $.Release.Namespace }}.svc.cluster.local
+            - --endpoint=dnssrv+_grpc._tcp.thanos-store-{{ $name }}.{{ $.Release.Namespace }}.svc.cluster.local
+            {{- end }}
+            {{- end }}
+            - --endpoint=dnssrv+_grpc._tcp.thanos-ruler.{{ .Release.Namespace }}.svc.cluster.local
+            # mTLS for fan-out
+            - --grpc-client-tls-secure
+            - --grpc-client-tls-cert=/etc/thanos/certs/tls.crt
+            - --grpc-client-tls-key=/etc/thanos/certs/tls.key
+            - --grpc-client-tls-ca=/etc/thanos/certs/ca.crt
+          ports:
+            - { name: http, containerPort: 10902 }
+            - { name: grpc, containerPort: 10901 }
+          resources: {{- toYaml .Values.querier.resources | nindent 12 }}
+          volumeMounts:
+            - { name: certs, mountPath: /etc/thanos/certs, readOnly: true }
+          readinessProbe: { httpGet: { path: /-/ready,   port: http } }
+          livenessProbe:  { httpGet: { path: /-/healthy, port: http } }
+      volumes:
+        - name: certs
+          secret: { secretName: {{ .Values.receive.tls.secretName }} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: thanos-querier
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "plane.labels" . | nindent 4 }}
+spec:
+  ports:
+    - { name: http, port: 10902, targetPort: http }
+    - { name: grpc, port: 10901, targetPort: grpc }
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: querier

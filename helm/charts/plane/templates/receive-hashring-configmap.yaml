@@ -1,0 +1,45 @@
+{{- include "plane.requireIdentity" . -}}
+# Receive hashring config — THE source of truth for the receive runbook §3.1.
+#
+# Pod count in each tier's StatefulSet MUST equal the endpoint count in that tier's
+# hashring entry. Mismatch = split brain (hashring runbook §0 rule 4, §12 rule 8).
+#
+# Template iterates over enabled tiers, producing one hashring per tier with
+# RF and pod hostnames matching the StatefulSet.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: thanos-receive-hashring-{{ .Values.plane.id }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "plane.labels" . | nindent 4 }}
+  annotations:
+    # Reload triggers SIGHUP on Receive pods; reloader sidecar required
+    reloader.stakater.com/match: "true"
+data:
+  hashring.json: |
+    [
+      {{- $first := true }}
+      {{- range $name, $tier := .Values.tiers }}
+      {{- if $tier.enabled }}
+      {{- if not $first }},{{ end }}
+      {{- $first = false }}
+      {
+        "hashring": "{{ $name }}",
+        "tenants": [],
+        "tenant_matcher_type": "glob",
+        "algorithm": "ketama",
+        "endpoints": [
+          {{- $count := int $tier.receive.replicas }}
+          {{- range $i, $e := until $count }}
+          {{- if gt $i 0 }},{{ end }}
+          {
+            "address": "thanos-receive-{{ $name }}-{{ $i }}.thanos-receive-{{ $name }}.{{ $.Release.Namespace }}.svc.cluster.local:10901",
+            "az": ""
+          }
+          {{- end }}
+        ]
+      }
+      {{- end }}
+      {{- end }}
+    ]

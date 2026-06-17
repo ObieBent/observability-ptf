@@ -1,0 +1,96 @@
+{{- include "plane.requireIdentity" . -}}
+# Compactor — ONE StatefulSet per bucket, replicas: 1 (compactor runbook §0 rule 2).
+# HA via leader election (a passive standby StatefulSet would be Phase 1 work).
+# Phase 0: rely on K8s reschedule for "passive"; document the recovery window in runbook.
+#
+# Parallel compaction on the same bucket = corruption. Enforced here by:
+#   - one StatefulSet per tier (= per bucket)
+#   - replicas: 1, partition: 0
+#   - --compact.concurrency=1 (PRD §6.4, sizing §3.5)
+
+{{- range $name, $tier := .Values.tiers }}
+{{- if $tier.enabled }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: thanos-compactor-{{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "plane.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: compactor
+    tier: {{ $name }}
+    bucket: {{ $tier.bucketName }}
+  annotations:
+    reloader.stakater.com/auto: "true"
+    # OPERATIONAL ANNOTATION — compactor-halt.md §0 hard rule 2: never run two compactors
+    # against the same bucket. This annotation is human-facing: a second StatefulSet
+    # against the same bucketName is a bug, not a feature.
+    observability.bnpcib.internal/single-writer-bucket: {{ $tier.bucketName | quote }}
+spec:
+  serviceName: thanos-compactor-{{ $name }}
+  replicas: 1                                          # HARDCODED — never parameterise
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: compactor
+      tier: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "plane.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: compactor
+        tier: {{ $name }}
+        meta-scrape: "true"
+    spec:
+      priorityClassName: thanos-platform-critical
+      terminationGracePeriodSeconds: 300              # in-flight compaction can be > 1 min
+      containers:
+        - name: compactor
+          image: {{ include "plane.image" $ }}
+          args:
+            - compact
+            - --wait                                  # daemon-mode
+            - --wait-interval=5m
+            - --consistency-delay=30m                 # tolerate StorageGRID eventual visibility — sizing §6
+            # PRD §6.3 retention policy:
+            #   raw       30d  — all tiers
+            #   5m   downsampled 90d — all tiers
+            #   1h   downsampled 13mo (~9504h) baseline; gold opt-in 24mo (17520h)
+            # Bronze inherits the 13mo baseline; if cost dictates a shorter
+            # bronze retention later, that's a PRD §6.3 amendment, not a chart change.
+            - --retention.resolution-raw=30d
+            - --retention.resolution-5m=90d
+            - --retention.resolution-1h={{ ternary "17520h" "9504h" (and (eq $name "gold") $tier.regulatedRetention) }}
+            - --compact.concurrency=1                 # HARDCODED — sizing §3.5 (PRD §6.4)
+            - --downsampling.disable=false
+            - --objstore.config-file=/etc/thanos/objstore/objstore.yaml
+            - --data-dir=/var/thanos/compact
+            - --delete-delay=48h                      # safety net — compactor-halt.md §4.9, §6 rule 4
+            - --http-address=0.0.0.0:10902
+          ports:
+            - { name: http, containerPort: 10902 }
+          resources: {{- toYaml $tier.compactor.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data,     mountPath: /var/thanos/compact }
+            - { name: objstore, mountPath: /etc/thanos/objstore, readOnly: true }
+          readinessProbe:
+            httpGet: { path: /-/ready,   port: http }
+            periodSeconds: 30
+          livenessProbe:
+            httpGet: { path: /-/healthy, port: http }
+            periodSeconds: 60
+      volumes:
+        - name: objstore
+          secret: { secretName: "{{ $tier.bucketName }}-objstore-config" }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 500Gi                            # working dir — sizing §3.5
+{{- end }}
+{{- end }}

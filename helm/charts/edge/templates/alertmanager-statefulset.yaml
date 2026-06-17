@@ -1,0 +1,68 @@
+{{- $tier := index .Values.tiers .Values.cluster.role -}}
+{{- if and (eq .Values.cluster.role "gold") $tier.alertmanager.enabled -}}
+# Local Alertmanager — gold tier only (PRD §9.1).
+# Silver/bronze rely on Thanos Ruler centrally — render of this template is suppressed.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "edge.fullname" . }}-alertmanager
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "edge.labels" . | nindent 4 }}
+  annotations:
+    reloader.stakater.com/auto: "true"
+spec:
+  serviceName: {{ include "edge.fullname" . }}-alertmanager
+  replicas: {{ .Values.alertmanager.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: alertmanager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: alertmanager
+        meta-scrape: "true"
+    spec:
+      priorityClassName: cluster-platform-critical
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/component: alertmanager
+                  app.kubernetes.io/instance: {{ .Release.Name }}
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: alertmanager
+          image: {{ .Values.alertmanager.image }}
+          args:
+            - --config.file=/etc/alertmanager/config/alertmanager.yml
+            - --storage.path=/data
+            - --cluster.listen-address=0.0.0.0:9094
+            # Gossip peers — Pods of this StatefulSet, resolved via headless service
+            - --cluster.peer=$(POD_NAME).{{ include "edge.fullname" . }}-alertmanager:9094
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          ports:
+            - { name: http,    containerPort: 9093 }
+            - { name: cluster, containerPort: 9094 }
+          resources: {{- toYaml .Values.alertmanager.resources | nindent 12 }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/alertmanager/config }
+            - { name: data,   mountPath: /data }
+      volumes:
+        - name: config
+          configMap: { name: {{ include "edge.fullname" . }}-alertmanager }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: {{ .Values.alertmanager.storage.size }}
+{{- end -}}

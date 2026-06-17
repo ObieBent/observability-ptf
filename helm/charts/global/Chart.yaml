@@ -1,0 +1,11 @@
+apiVersion: v2
+name: global
+description: Global Thanos query tier — single Query Frontend + Querier that fans out to per-plane Queriers via StoreAPI. SRE-only access per PRD §4.4 / §15.
+type: application
+version: 0.1.0
+appVersion: "2026.06"
+keywords:
+  - thanos
+  - global
+maintainers:
+  - name: Observability SRE squad

@@ -1,0 +1,82 @@
+{{- include "plane.requireIdentity" . -}}
+# Store Gateway — one StatefulSet per tier, sharded by tenant hash within tier.
+# Sharding handled by Thanos via --selector.relabel-config; default shards by ulid hash.
+{{- range $name, $tier := .Values.tiers }}
+{{- if $tier.enabled }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: thanos-store-{{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "plane.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: store
+    tier: {{ $name }}
+spec:
+  serviceName: thanos-store-{{ $name }}
+  replicas: {{ $.Values.storeGateway.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: store
+      tier: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "plane.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: store
+        tier: {{ $name }}
+        meta-scrape: "true"
+    spec:
+      priorityClassName: thanos-platform-critical
+      containers:
+        - name: store
+          image: {{ include "plane.image" $ }}
+          args:
+            - store
+            - --objstore.config-file=/etc/thanos/objstore/objstore.yaml
+            - --data-dir=/var/thanos/store
+            - --http-address=0.0.0.0:10902
+            - --grpc-address=0.0.0.0:10901
+            - --index-cache-size={{ $.Values.storeGateway.indexCacheSize }}
+            - --index-cache.config-file=/etc/thanos/cache/store-index.yaml
+            - --chunk-pool-size=2GB
+          ports:
+            - { name: http, containerPort: 10902 }
+            - { name: grpc, containerPort: 10901 }
+          resources: {{- toYaml $.Values.storeGateway.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data,     mountPath: /var/thanos/store }
+            - { name: objstore, mountPath: /etc/thanos/objstore, readOnly: true }
+            - { name: cache,    mountPath: /etc/thanos/cache,    readOnly: true }
+      volumes:
+        - name: objstore
+          secret: { secretName: "{{ $tier.bucketName }}-objstore-config" }
+        - name: cache
+          configMap: { name: thanos-cache-config }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: { requests: { storage: {{ $.Values.storeGateway.storage.size }} } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: thanos-store-{{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "plane.labels" $ | nindent 4 }}
+    tier: {{ $name }}
+spec:
+  clusterIP: None
+  ports:
+    - { name: http, port: 10902 }
+    - { name: grpc, port: 10901 }
+  selector:
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/component: store
+    tier: {{ $name }}
+{{- end }}
+{{- end }}
